@@ -2,6 +2,8 @@ import asyncio
 import logging
 import os
 import sqlite3
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     ApplicationBuilder,
@@ -12,6 +14,18 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
+
+# --- سيرفر HTTP وهمي لإبقاء الخدمة نشطة على Render مجاناً ---
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Bot is running successfully!")
+
+def run_web_server():
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(('0.0.0.0', port), HealthCheckHandler)
+    server.serve_forever()
 
 # --- الإعدادات الأساسية ---
 BOT_TOKEN = "8435695975:AAG4saWH9C849bh5GV_yikv2HXE8CGay-FA"
@@ -89,8 +103,7 @@ def get_doctor(doc_id):
     conn = sqlite3.connect("bot_database.db")
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, name, specialty, status, patients_helped FROM doctors WHERE"
-        " id = ?",
+        "SELECT id, name, specialty, status, patients_helped FROM doctors WHERE id = ?",
         (doc_id,),
     )
     row = cursor.fetchone()
@@ -120,8 +133,7 @@ def increment_doctor_patients(doc_id):
     conn = sqlite3.connect("bot_database.db")
     cursor = conn.cursor()
     cursor.execute(
-        "UPDATE doctors SET patients_helped = patients_helped + 1 WHERE id ="
-        " ?",
+        "UPDATE doctors SET patients_helped = patients_helped + 1 WHERE id = ?",
         (doc_id,),
     )
     conn.commit()
@@ -146,8 +158,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if is_blocked(user_id):
         await update.message.reply_text(
-            "⛔ عذراً، تم حظر حسابك من استخدام هذا البوت بسبب مخالفة شروط"
-            " الاستخدام."
+            "⛔ عذراً، تم حظر حسابك من استخدام هذا البوت بسبب مخالفة شروط الاستخدام."
         )
         return ConversationHandler.END
 
@@ -164,16 +175,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     welcome_text = (
         "🏥 **أهلاً بك في بوت (طبيبي معي في البيت 🇸🇩)**\n\n"
-        "خيارك الأول للتواصل المباشر مع نخبة من الأطباء والمتخصصين بمرونة"
-        " وسهولة.\n\n"
+        "خيارك الأول للتواصل المباشر مع نخبة من الأطباء والمتخصصين بمرونة وسهولة.\n\n"
         "يرجى تحديد صفك للمتابعة:"
     )
     await update.message.reply_text(
         welcome_text, reply_markup=reply_markup, parse_mode="Markdown"
     )
-
-
-async def contact_admin_start(
+    async def contact_admin_start(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
     query = update.callback_query
@@ -191,8 +199,7 @@ async def contact_admin_start(
     context.user_data["awaiting_admin_msg"] = True
     await message_func(
         "✍️ **مرحباً بك في خدمة الدعم والإدارة**\n\n"
-        "اكتب رسالتك أو استفسارك الآن في هذا الشات، وسيتم توجيهها فوراً إلى"
-        " الأدمن للرد عليك.",
+        "اكتب رسالتك أو استفسارك الآن في هذا الشات، وسيتم توجيهها فوراً إلى الأدمن للرد عليك.",
         parse_mode="Markdown",
     )
 
@@ -218,8 +225,7 @@ async def forward_to_admin_handler(
             )
             context.user_data["awaiting_admin_msg"] = False
             await update.message.reply_text(
-                "✅ تم إرسال رسالتك للإدارة بنجاح. سنقوم بالرد عليك في أقرب"
-                " وقت ممكن!"
+                "✅ تم إرسال رسالتك للإدارة بنجاح. سنقوم بالرد عليك في أقرب وقت ممكن!"
             )
         except Exception:
             await update.message.reply_text(
@@ -233,8 +239,7 @@ async def ban_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not context.args:
         await update.message.reply_text(
-            "⚠️ يرجى كتابة الـ ID الخاص بالمستخدم بعد الأمر.\nمثال:"
-            " `/ban 123456789`",
+            "⚠️ يرجى كتابة الـ ID الخاص بالمستخدم بعد الأمر.\nمثال: `/ban 123456789`",
             parse_mode="Markdown",
         )
         return
@@ -272,8 +277,7 @@ async def unban_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not context.args:
         await update.message.reply_text(
-            "⚠️ يرجى كتابة الـ ID الخاص بالمستخدم بعد الأمر.\nمثال:"
-            " `/unban 123456789`",
+            "⚠️ يرجى كتابة الـ ID الخاص بالمستخدم بعد الأمر.\nمثال: `/unban 123456789`",
             parse_mode="Markdown",
         )
         return
@@ -381,10 +385,10 @@ async def send_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pass
     await update.message.reply_text(
         f"تم إرسال الرسالة إلى {count} مستخدم بنجاح."
-  )
-                     # --- مسار المريض ---
+    )
 
 
+# --- مسار المريض ---
 async def patient_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -429,10 +433,8 @@ async def patient_location_selected(
 
     warning_text = (
         "⚠️ **تنبيه هام:**\n"
-        "يرجى العلم أنه لا يوجد أي فحص يتطلب عينات دم أو بول أو غيرها قبل إجراء"
-        " هذه الاستشارة عبر البوت.\n\n"
-        "إخلاء مسؤولية: الخدمات عبر البوت للاستشارات الإرشادية والطبية العامة"
-        " فقط."
+        "يرجى العلم أنه لا يوجد أي فحص يتطلب عينات دم أو بول أو غيرها قبل إجراء هذه الاستشارة عبر البوت.\n\n"
+        "إخلاء مسؤولية: الخدمات عبر البوت للاستشارات الإرشادية والطبية العامة فقط."
     )
     await query.message.reply_text(warning_text, parse_mode="Markdown")
 
@@ -445,9 +447,7 @@ async def patient_location_selected(
         "اختر التخصص الطبي المناسب لحالتك:", reply_markup=reply_markup
     )
     return PATIENT_DOCTOR_SELECT
-
-
-async def patient_specialty_selected(
+    async def patient_specialty_selected(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
     query = update.callback_query
@@ -457,8 +457,7 @@ async def patient_specialty_selected(
     conn = sqlite3.connect("bot_database.db")
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, name FROM doctors WHERE specialty = ? AND status ="
-        " 'online'",
+        "SELECT id, name FROM doctors WHERE specialty = ? AND status = 'online'",
         (specialty,),
     )
     available_docs = cursor.fetchall()
@@ -468,8 +467,7 @@ async def patient_specialty_selected(
 
     if not available_docs:
         await query.edit_message_text(
-            f"عذراً، لا يوجد أطباء متصلون حالياً في تخصص ({specialty}). يرجى"
-            " المحاولة لاحقاً."
+            f"عذراً، لا يوجد أطباء متصلون حالياً في تخصص ({specialty}). يرجى المحاولة لاحقاً."
         )
         return ConversationHandler.END
 
@@ -525,8 +523,7 @@ async def patient_doctor_selected(
     await context.bot.send_message(
         chat_id=doc_id,
         text=(
-            f"🔔 **طلب استشارة جديد!**\nلديك طلب جلسة جديد من المريض (ID:"
-            f" `{patient_id}`).\nهل ترغب في قبول الطلب؟\n*(أمامك 5 دقائق للرد)*"
+            f"🔔 **طلب استشارة جديد!**\nلديك طلب جلسة جديد من المريض (ID: `{patient_id}`).\nهل ترغب في قبول الطلب؟\n*(أمامك 5 دقائق للرد)*"
         ),
         reply_markup=reply_markup,
         parse_mode="Markdown",
@@ -555,8 +552,7 @@ async def auto_cancel_request_timer(
             await context.bot.send_message(
                 chat_id=patient_id,
                 text=(
-                    "⏱ انتهت مهلة انتظار الرد. الطبيب لم يقم بالرد حالياً،"
-                    " يمكنك اختيار طبيب آخر عبر إرسال /start."
+                    "⏱ انتهت مهلة انتظار الرد. الطبيب لم يقم بالرد حالياً، يمكنك اختيار طبيب آخر عبر إرسال /start."
                 ),
             )
             await context.bot.send_message(
@@ -601,8 +597,7 @@ async def doctor_response_handler(
         await context.bot.send_message(
             chat_id=patient_id,
             text=(
-                f"✅ **وافق الطبيب على استقبال طلبك!**\n\nيرجى تحويل المبلغ ثم"
-                f" إرسال صورة الإشعار هنا:\n\n{payment_info}"
+                f"✅ **وافق الطبيب على استقبال طلبك!**\n\nيرجى تحويل المبلغ ثم إرسال صورة الإشعار هنا:\n\n{payment_info}"
             ),
             parse_mode="Markdown",
         )
@@ -617,16 +612,13 @@ async def doctor_response_handler(
         await context.bot.send_message(
             chat_id=patient_id,
             text=(
-                "❌ اعتذر الطبيب عن استقبال الاستشارة حالياً. يرجى اختيار"
-                " طبيب آخر عبر إرسال /start."
+                "❌ اعتذر الطبيب عن استقبال الاستشارة حالياً. يرجى اختيار طبيب آخر عبر إرسال /start."
             ),
         )
         await query.edit_message_text("❌ تم الاعتذار عن الطلب.")
 
 
 # --- مسار الطبيب والتسجيل ---
-
-
 async def doctor_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -662,8 +654,7 @@ async def doctor_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text(
             f"أهلاً بك دكتور/ة 👋\n"
             f"حالتك الحالية: **{status_text}**\n"
-            f"🌟 **عدد المرضى الذين ساعدتهم حتى الآن:** `{patients_count}`"
-            " مريض.\n\n"
+            f"🌟 **عدد المرضى الذين ساعدتهم حتى الآن:** `{patients_count}` مريض.\n\n"
             "يمكنك التحكم بحالتك:",
             reply_markup=reply_markup,
             parse_mode="Markdown",
@@ -680,8 +671,7 @@ async def doctor_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if is_pending:
         await query.edit_message_text(
-            "⏳ طلب تسجيلك قيد المراجعة من قبل الإدارة. ستتم تفعيل حسابك"
-            " قريباً."
+            "⏳ طلب تسجيلك قيد المراجعة من قبل الإدارة. ستتم تفعيل حسابك قريباً."
         )
         return ConversationHandler.END
 
@@ -706,8 +696,7 @@ async def trigger_doc_registration(
     query = update.callback_query
     await query.answer()
     await query.message.reply_text(
-        "يرجى إدخال اسمك الثلاثي والدرجة العلمية (مثال: د. أحمد محمد - أخصائي"
-        " باطنية):"
+        "يرجى إدخال اسمك الثلاثي والدرجة العلمية (مثال: د. أحمد محمد - أخصائي باطنية):"
     )
     return DOC_NAME
 
@@ -734,8 +723,7 @@ async def doc_specialty_received(
     await query.answer()
     context.user_data["doc_specialty"] = query.data.replace("dspec_", "")
     await query.edit_message_text(
-        "يرجى إرسال صورة إثبات الشخصية / المؤهل الطبي أو الترخيص لمراجعتها من"
-        " قبل الإدارة:"
+        "يرجى إرسال صورة إثبات الشخصية / المؤهل الطبي أو الترخيص لمراجعتها من قبل الإدارة:"
     )
     return DOC_PROOF
 
@@ -751,8 +739,7 @@ async def doc_proof_received(
     conn = sqlite3.connect("bot_database.db")
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT OR REPLACE INTO pending_doctors (id, name, specialty, status)"
-        " VALUES (?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO pending_doctors (id, name, specialty, status) VALUES (?, ?, ?, ?)",
         (doc_id, name, specialty, "pending"),
     )
     conn.commit()
@@ -788,8 +775,7 @@ async def doc_proof_received(
     )
 
     await update.message.reply_text(
-        "✅ تم إرسال بياناتك وإثبات الشخصية للإدارة بنجاح. سيتم إشعارك فور"
-        " مراجعة الطلب والموافقة عليه."
+        "✅ تم إرسال بياناتك وإثبات الشخصية للإدارة بنجاح. سيتم إشعارك فور مراجعة الطلب والموافقة عليه."
     )
     return ConversationHandler.END
 
@@ -814,8 +800,7 @@ async def admin_doctor_decision(
         if row:
             name, specialty = row
             cursor.execute(
-                "INSERT OR REPLACE INTO doctors (id, name, specialty, status,"
-                " patients_helped) VALUES (?, ?, ?, ?, 0)",
+                "INSERT OR REPLACE INTO doctors (id, name, specialty, status, patients_helped) VALUES (?, ?, ?, ?, 0)",
                 (doc_id, name, specialty, "offline"),
             )
             cursor.execute(
@@ -826,9 +811,7 @@ async def admin_doctor_decision(
             await context.bot.send_message(
                 chat_id=doc_id,
                 text=(
-                    "🎉 **تهانينا!**\nتم قبول طلب انضمامك للشبكة الطبية بنجاح."
-                    " يمكنك الآن البدء باستخدام البوت وتغيير حالتك إلى"
-                    " (متصل) عبر إرسال /start."
+                    "🎉 **تهانينا!**\nتم قبول طلب انضمامك للشبكة الطبية بنجاح. يمكنك الآن البدء باستخدام البوت وتغيير حالتك إلى (متصل) عبر إرسال /start."
                 ),
                 parse_mode="Markdown",
             )
@@ -851,8 +834,7 @@ async def admin_doctor_decision(
         await context.bot.send_message(
             chat_id=doc_id,
             text=(
-                "❌ عذراً، تم رفض طلب تسجيلك كطبيب من قبل الإدارة. لمزيد من"
-                " التفاصيل يمكنك التواصل مع الدعم."
+                "❌ عذراً، تم رفض طلب تسجيلك كطبيب من قبل الإدارة. لمزيد من التفاصيل يمكنك التواصل مع الدعم."
             ),
         )
         await query.edit_message_caption(
@@ -877,9 +859,10 @@ async def doctor_status_change(
 
 
 # --- دالة التشغيل الرئيسية Main ---
-
-
 def main():
+    # تشغيل السيرفر الوهمي على thread منفصل لتلبية طلبات HTTP الخاصة بـ Render
+    threading.Thread(target=run_web_server, daemon=True).start()
+
     app = ApplicationBuilder().token(BOT_TOKEN).build()
 
     # محادثة المريض
@@ -966,4 +949,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-  
+    
